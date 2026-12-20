@@ -6,12 +6,10 @@ Este archivo se carga automáticamente en cada sesión de Claude Code dentro de 
 
 ## Sobre el proyecto
 
-**AI Copy Generator** — genera descripciones de productos e-commerce (multi-idioma, multi-tono) a partir de nombre + características, usando streaming en tiempo real.
+**AI Copy Generator** — aplicación fullstack que genera descripciones de productos e-commerce (multi-idioma, multi-tono) a partir de nombre + características, con streaming SSE en tiempo real y controles de costo y concurrencia para producción.
 
-**Por qué Node.js y no .NET (a diferencia del resto del portafolio):** proyecto elegido a propósito como pieza de aprendizaje de Node.js aplicando los mismos principios de arquitectura ya usados en los proyectos .NET (capas, Result pattern, DI manual). Suma una segunda tecnología de backend al portafolio.
-
-Stack: Node.js 20+ + TypeScript estricto + Express + Prisma + PostgreSQL.
-Deploy: server de portfolio en Hetzner (puerto **5030**), separado del server de p-aeon — ver `docs/INFRAESTRUCTURA.md` en la raíz.
+Stack: Node.js 22 + TypeScript estricto + Express 5 + Prisma 7 + PostgreSQL (backend) y Next.js 16 + React 19 + Tailwind v4 (frontend).
+Deploy: backend contenerizado con Docker detrás de Caddy HTTPS; frontend en Vercel.
 
 ---
 
@@ -53,7 +51,7 @@ export interface AiProvider {
 
 ---
 
-## Result pattern (igual que en 02-inventory-api y 04-kanban-saas)
+## Result pattern
 
 Los services retornan `Result<T>` o `Result`, nunca lanzan excepciones para lógica de negocio esperada (input inválido, límite excedido, etc.). Las excepciones se reservan para errores inesperados (infraestructura, bugs) y las captura el `errorHandler` middleware.
 
@@ -71,9 +69,9 @@ Los services retornan `Result<T>` o `Result`, nunca lanzan excepciones para lóg
 
 ## Control de costos de IA — reglas que NO romper
 
-- `maxTokens` tope de ~500 por generación (input de usuario es corto, no necesita más) — `application/common/constants.ts`.
-- Rate limiting: 5 requests/minuto y 50/día por IP (`express-rate-limit`), aplicado en `/api/generate` y `/api/history`.
-- **Tope global diario** (`GLOBAL_DAILY_GENERATION_LIMIT`, hoy 300/24hs entre todos los clientes juntos) chequeado en `GenerateCopyService.checkGlobalCapacity()` antes de llamar a la IA — el rate limit por IP solo no alcanza porque alguien podría repartir pedidos entre muchas IPs.
+- `maxTokens` tope de 500 por generación (`MAX_OUTPUT_TOKENS`) — `application/common/constants.ts`.
+- Rate limiting por IP: 5 requests/minuto y 50/día (`express-rate-limit`), aplicado en `POST /api/generate` (`api/routes/generate.routes.ts`).
+- **Tope global diario** (`GLOBAL_DAILY_GENERATION_LIMIT`, 300/24hs entre todos los clientes juntos) con reserva atómica mediante `GenerateCopyService.reserveSlot()` → `PrismaGenerationRepository.reserveSlot()` usando `pg_advisory_xact_lock` en PostgreSQL antes de abrir el stream SSE — evita *race conditions* entre requests concurrentes y descarta la reserva si la generación falla.
 - Nunca loguear el contenido completo de prompts/respuestas en producción (costo + privacidad) — solo tokens usados y duración.
 - Modelo default: el más barato que dé calidad aceptable (`claude-haiku-4-5`). Subir de modelo requiere justificación explícita, no es una decisión unilateral del agente.
 
@@ -104,16 +102,24 @@ TRUST_PROXY_HOPS=0   # poner en 1 detrás de Nginx/Cloudflare en producción
 
 ## Deploy
 
-| Recurso | Estado |
+| Recurso | URL / Estado |
 |---|---|
-| Backend (Hetzner, puerto planeado `5030`) | No desplegado — bloqueado por recuperación de cuenta Hetzner, ver `docs/INFRAESTRUCTURA.md` |
-| `api/deploy/Dockerfile` | Listo y probado (multi-stage: deps → build → runtime, imagen final sin devDependencies) |
-| `api/deploy/docker-compose.yml` | Listo y probado — `db` (Postgres) → `migrator` (`prisma migrate deploy`, efímero) → `api`, mismo patrón que `p-aeon` |
+| Frontend | https://ai-docs.marcosrios.dev (Vercel) |
+| API | https://api.ai-docs.marcosrios.dev (Docker detrás de Caddy HTTPS) |
+| `api/deploy/Dockerfile` | Multi-stage: deps → build → runtime, imagen final sin devDependencies |
+| `api/deploy/docker-compose.yml` | `db` (Postgres) → `migrator` (`prisma migrate deploy`, efímero) → `api` |
 | CI (`.github/workflows/ci.yml`) | Verde en GitHub Actions — jobs `api` (lint+build+test) y `web` (lint+build) |
-| `deploy.yml` (deploy automático por SSH) | No existe todavía — falta crearlo + secrets `HETZNER_HOST`/`HETZNER_SSH_KEY` en GitHub |
-| Frontend (Vercel) | No desplegado |
+| CD (`.github/workflows/deploy.yml`) | Deploy automatizado vía SSH + Docker Compose en push a `master` |
 
-Cuando se despliegue, `TRUST_PROXY_HOPS` queda en `0` mientras el acceso sea directo por IP:puerto (sin Nginx/Cloudflare adelante) — subir a `1` recién si se suma un reverse proxy.
+`TRUST_PROXY_HOPS` en `1` porque el acceso pasa por Caddy como reverse proxy (HTTPS automático vía Let's Encrypt) delante de la API.
+
+---
+
+## Pendientes
+
+- Selector de plantillas predefinidas (opcional).
+- Tests automatizados en `web/`.
+- Evaluar suma de proveedores alternativos (OpenAI/Gemini) sobre el puerto `AiProvider`.
 
 ---
 
@@ -132,6 +138,4 @@ Scopes sugeridos: `generate`, `history`, `providers`, `infra`, `config`.
 
 | Ubicación | Contenido |
 |---|---|
-| `README.md` | Plan del proyecto, features, roadmap día a día |
-| `../docs/ROADMAP.md` | Plan estratégico del portafolio completo |
-| `../docs/INFRAESTRUCTURA.md` | Estado de los servers de deploy |
+| `README.md` | Documentación principal del proyecto, arquitectura, seguridad y setup |
